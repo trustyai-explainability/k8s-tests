@@ -1,7 +1,9 @@
 """Health checks for the TrustyAI modular operator stack.
 
 The module CRD, both operator Deployments, the singleton TrustyAI resource and
-the module operator image, all read through the Kubernetes Python client.
+the module operator image, all read through the Kubernetes Python client. Both
+managers are also checked against their own probes: a probe has to target a port
+the container declares, which the API server does not check for it.
 
 There is no manifest for the module resource: `k8s-tests deploy` applies it through
 `utilities.stack`, and the `trustyai_module` fixture creates it when a cluster has
@@ -24,7 +26,7 @@ import pytest
 from kubernetes import client
 from kubernetes.dynamic import DynamicClient
 
-from utilities.kube import assert_deployment_healthy, read_deployment
+from utilities.kube import assert_deployment_healthy, assert_probe_ports_declared, read_deployment
 from utilities.kube import container_images as deployment_images
 from utilities.release import release
 from utilities.serving import (
@@ -85,6 +87,27 @@ def test_trustyai_workload_operator_deployment_available(
         name=WORKLOAD_OPERATOR_DEPLOYMENT,
         namespace=namespace,
     )
+
+
+@release(min="3.7")
+def test_module_operator_probe_ports_are_declared(apps_client: client.AppsV1Api, namespace: str) -> None:
+    """The module operator's probes target ports its container declares.
+
+    Without the declaration the probe target is an unchecked assumption: the API server
+    accepts a probe aimed anywhere and the mistake only surfaces at runtime, as a probe
+    that never succeeds. The declaration is released from 3.7 on.
+    """
+    assert_probe_ports_declared(read_deployment(apps_client, name=MODULE_OPERATOR_DEPLOYMENT, namespace=namespace))
+
+
+@release(min="3.7")
+def test_workload_operator_probe_ports_are_declared(apps_client: client.AppsV1Api, namespace: str) -> None:
+    """The workload operator's probes target ports its container declares.
+
+    The module operator renders the workload operator from the manifests in its image,
+    so a declaration lost in that render is what this reads.
+    """
+    assert_probe_ports_declared(read_deployment(apps_client, name=WORKLOAD_OPERATOR_DEPLOYMENT, namespace=namespace))
 
 
 def test_trustyai_module_cr_ready(dynamic_client: DynamicClient, api_client: client.ApiClient) -> None:

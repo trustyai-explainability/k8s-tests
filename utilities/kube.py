@@ -80,6 +80,48 @@ def container_images(deployment: client.V1Deployment) -> list[str]:
     return [container.image for container in deployment.spec.template.spec.containers]
 
 
+# The probes whose target port the kubelet connects to. An exec probe runs a command
+# and has no port, so it is not listed.
+PORT_PROBES = ("liveness_probe", "readiness_probe", "startup_probe")
+
+
+def probe_port_targets(container: client.V1Container) -> dict[str, int | str]:
+    """Target port of each probe on `container`, keyed by probe name.
+
+    The port is the container port the probe declared: the number, or the name of a
+    port the container is expected to declare.
+    """
+    targets: dict[str, int | str] = {}
+    for probe_name in PORT_PROBES:
+        probe = getattr(container, probe_name, None)
+        if probe is None:
+            continue
+        handler = probe.http_get or probe.tcp_socket or probe.grpc
+        if handler is not None:
+            targets[probe_name] = handler.port
+    return targets
+
+
+def assert_probe_ports_declared(deployment: client.V1Deployment) -> None:
+    """Fail unless every probe targets a port its own container declares.
+
+    The API server accepts a probe aimed at a port the container does not declare, so
+    the two are never cross-checked and the mistake only shows up at runtime, as a
+    probe that never succeeds. The container's `ports` are the only targets a probe
+    may name, by number or by port name.
+    """
+    for container in deployment.spec.template.spec.containers:
+        declared_ports = {port.container_port for port in container.ports or []}
+        declared_names = {port.name for port in container.ports or [] if port.name}
+        for probe_name, target in probe_port_targets(container).items():
+            declared = target in declared_ports or (isinstance(target, str) and target in declared_names)
+            assert declared, (
+                f"container {container.name!r} of deployment "
+                f"{deployment.metadata.namespace}/{deployment.metadata.name} probes {probe_name} on port "
+                f"{target!r}, which it does not declare: declared ports are {sorted(declared_ports)}"
+            )
+
+
 def _label_selector(deployment: client.V1Deployment) -> str:
     selector = deployment.spec.selector.match_labels or {}
     return ",".join(f"{key}={value}" for key, value in sorted(selector.items()))

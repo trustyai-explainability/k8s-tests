@@ -412,7 +412,9 @@ override check) needs the operator split that landed in 3.6, and so does the
 NetworkPolicy an `LMEvalJob` runs under (`tests/lmeval/`). The install with no serving
 API (`tests/test_trustyai_serving_optional.py`) needs 3.7, the first release whose module
 operator reports an absent API as an observation; a 3.6 run skips those checks and keeps
-installing the CRD.
+installing the CRD. The probe-port declaration on both managers (also
+`tests/test_trustyai_module.py`) needs 3.7 for the same reason: it is the first release
+that declares the ports its probes target.
 
 ### Notes and troubleshooting
 
@@ -1039,7 +1041,7 @@ operators.
 | Module | What it checks |
 | --- | --- |
 | `tests/test_trustyai_operators.py` | the harness smoke checks: both operator Deployments exist, ask for a single replica, and are healthy (`Available`, the desired replicas ready, their pods `Running` with every container ready) |
-| `tests/test_trustyai_module.py` | the modular stack: the module CRD is installed, both operator Deployments are available, `TrustyAI/default-trustyai` reports `Ready=True` with `ProvisioningSucceeded=True` and an up-to-date `observedGeneration`, the module operator runs the built image, and - where the KServe CRD is installed - `KServeAvailable` reports `True`/`Available` (3.7 on), which is the other side of [the serving API being optional](#the-serving-api-is-optional) |
+| `tests/test_trustyai_module.py` | the modular stack: the module CRD is installed, both operator Deployments are available, every probe on both managers targets a port its container declares (3.7 on), `TrustyAI/default-trustyai` reports `Ready=True` with `ProvisioningSucceeded=True` and an up-to-date `observedGeneration`, the module operator runs the built image, and - where the KServe CRD is installed - `KServeAvailable` reports `True`/`Available` (3.7 on), which is the other side of [the serving API being optional](#the-serving-api-is-optional) |
 | `tests/test_trustyai_workload.py` | the workload operator image: it matches the `RELATED_IMAGE_*` value the module operator renders it from, the image the harness built, and the operator's own ConfigMap |
 | `tests/test_emulator.py` | the LLM emulator (skipped when `MODEL_URL` is set): its Deployment runs the pinned image and is healthy, `/health` needs no token, `/v1/completions` and `/v1/chat/completions` answer `401` without the token or with another one and `200` with the token from the `vllm-emulator-auth` Secret, that Secret carries the `api-key` key `model.auth.secret_ref` resolves, and the token check reports which token fingerprint it saw |
 | `tests/evalhub/test_evalhub_benchmark.py` | a benchmark job: the API accepts a job for `arc_easy` with `num_examples: 1` against the emulator or `MODEL_URL`, it reaches `completed`, its results carry the benchmark id, provider and numeric metrics, and - against the emulator - the emulator saw the tenant Secret's token (or `MODEL_KEY`) on a `/v1` request |
