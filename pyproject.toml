@@ -65,6 +65,9 @@ markers = [
     "tas_payload: checks that the TrustyAIService operator writes payload capture into a KServe InferenceService, with the API installed",
     "workload: checks for the TrustyAI workload (service) operator",
     "service: checks for the TrustyAIService resource, its operand and the API behind it",
+    "upgrade: checks about the operator itself, which are worth running before and after an in-place upgrade",
+    "upgrade_seed: checks whose operands an upgrade run keeps and compares against (the seed half of an upgrade run)",
+    "upgrade_survival: checks that compare the cluster against what the seed half recorded (needs an upgrade snapshot)",
     "release: the operator releases a check applies to, from --release",
 ]
 addopts = [

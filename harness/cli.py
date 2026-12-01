@@ -20,6 +20,7 @@ from harness import images as image_ops
 from harness import resources
 from harness import summary as summary_ops
 from harness import tests as test_ops
+from harness import upgrade as upgrade_ops
 from harness.config import KEEP_RESOURCES_VAR, ROOT_VAR, SETTINGS, Setting, Settings, repository_root
 from harness.shell import HarnessError, info, run
 
@@ -29,6 +30,9 @@ EPILOG = """\
 Settings are read from the environment too; --help shows the variable for each.
 The harness stops at the operators: `up` leaves the stack running and `test` creates
 the operands it checks. Relative paths resolve from the directory the command runs in.
+An upgrade run is `up` from the previous checkout, `test --keep-resources`, and then
+`test --upgrade --operator-repo <new checkout>`, which replaces the operators in place
+and runs the checks marked upgrade.
 """
 
 # The settings whose value is a filesystem path, and how each one completes.
@@ -123,7 +127,9 @@ def cli(ctx: click.Context, verbose: int, **params: object) -> None:
     """Kind harness and Kubernetes-level checks for the TrustyAI components.
 
     `up` creates a Kind cluster, builds the operator images from a checkout, loads them,
-    deploys the stack and waits for it. `test` creates the operands and checks them.
+    deploys the stack and waits for it. `test` creates the operands and checks them, and
+    `upgrade` puts another checkout on the stack `up` deployed, so the checks marked
+    upgrade can prove what the previous operator created survived.
     """
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="==> %(message)s", stream=sys.stderr)
     settings = Settings.from_params(params)
@@ -237,12 +243,31 @@ def logs(settings: Settings) -> None:
 
 
 @cli.command()
+@click.pass_obj
+def upgrade(settings: Settings) -> None:
+    """Upgrade the running stack to another checkout, in place, and keep what it created.
+
+    The previous checkout is deployed by `up` and its operands are left behind by
+    `k8s-tests test --keep-resources`; this command reads what is on the cluster,
+    records it in the upgrade snapshot, builds OPERATOR_REPO under a tag derived from
+    its commit, loads it, and applies it over the running stack. Nothing is deleted:
+    the checks that follow are about what the previous operator created.
+
+    `k8s-tests test --upgrade --operator-repo <checkout>` is this command and the
+    checks after it in one step.
+    """
+    planned = upgrade_ops.upgrade(settings)
+    for name, image in upgrade_ops.target_images(planned).items():
+        info(f"{name} runs {image}")
+    info("run the upgrade checks against what the previous operator created: k8s-tests test --section upgrade")
+
+
+@cli.command()
 @click.option(
     "--section",
     type=click.Choice(test_ops.SECTIONS),
-    default="standard",
-    show_default=True,
-    help="which section of the checks to run",
+    default=None,
+    help="which section of the checks to run; standard, and upgrade on an upgrade run",
 )
 @click.option("-m", "--marker", metavar="EXPRESSION", help="a pytest marker expression, used instead of the section's")
 @click.option(
@@ -254,6 +279,15 @@ def logs(settings: Settings) -> None:
 @click.option("--report", metavar="PATH", help="HTML report to write; defaults per section")
 @click.option("--chaos", is_flag=True, help="run only the opt-in operator pod deletion checks")
 @click.option(
+    "--upgrade",
+    "upgrade_run",
+    is_flag=True,
+    help=(
+        "upgrade the running stack to OPERATOR_REPO first, then run the checks marked upgrade; "
+        "--release gates them the way it gates any other run"
+    ),
+)
+@click.option(
     "--keep-resources/--no-keep-resources",
     default=False,
     envvar=KEEP_RESOURCES_VAR,
@@ -263,22 +297,32 @@ def logs(settings: Settings) -> None:
 @click.pass_obj
 def test(
     settings: Settings,
-    section: str,
+    section: str | None,
     marker: str | None,
     select: tuple[str, ...],
     report: str | None,
     keep_resources: bool,
     chaos: bool,
+    upgrade_run: bool,
 ) -> None:
     """Run the checks, and write an HTML report.
 
     The default section runs every check except the adapters; `--section adapters` runs
     only those, into their own report, because each one submits a real benchmark.
+
+    `--upgrade` is the second half of an upgrade run: it puts OPERATOR_REPO on the
+    running cluster - over the previous checkout's operands, which
+    `--keep-resources` left there - and then runs the upgrade section, so the checks
+    are about what the previous operator created rather than about new operands.
     """
+    if chaos and upgrade_run:
+        raise HarnessError("--chaos deletes operator pods and --upgrade replaces the operator: run them separately")
+    if upgrade_run:
+        settings = upgrade_ops.upgrade(settings)
     sys.exit(
         test_ops.run_tests(
             settings,
-            section=section,
+            section=section or ("upgrade" if upgrade_run else "standard"),
             marker=marker,
             select=select,
             report=report,

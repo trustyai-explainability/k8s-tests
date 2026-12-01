@@ -2,12 +2,19 @@
 
 Selection has two axes: a directory names a component (tests/evalhub), a marker names a
 section within it (evalhub, benchmark, adapters, generation). `--select` takes any pytest
-selection, so a section, a directory, a node id or -k all work. Three sections are their
-own because a full run of them is slow: the adapter checks each submit a real benchmark
-that takes minutes, the image-pull-grace check waits out the operator's ten-minute
-image-pull grace, and the isvc-free checks restart both operators to prove they start
-with no serving API. `tas-payload` is the other side of that one - it installs the
-serving API and runs after `isvc-free`, in the order the report keeps.
+selection, so a section, a directory, a node id or -k all work. Five sections are their
+own because a full run of them is slow or needs a cluster state the others do not: the
+adapter checks each submit a real benchmark that takes minutes, the image-pull-grace
+check waits out the operator's ten-minute image-pull grace, the isvc-free checks restart
+both operators to prove they start with no serving API, and `tas-payload` is the other
+side of that one - it installs the serving API and runs after `isvc-free`, in the order
+the report keeps.
+
+`upgrade-seed` and `upgrade` are the two halves of an upgrade run. The seed section runs
+the checks whose operands an upgrade has to keep and leaves them on the cluster; the
+upgrade section runs the checks about the operator itself and the comparison against what
+the seed run recorded, which only mean anything after `k8s-tests test --upgrade` has put
+the new operator in place.
 """
 
 from __future__ import annotations
@@ -20,7 +27,9 @@ import click
 
 from harness import resources
 from harness.config import Settings, is_deployed_record, record_values
-from harness.shell import HarnessError, run
+from harness.shell import HarnessError, info, run
+from utilities.trustyai import MODULE_OPERATOR_DEPLOYMENT, WORKLOAD_OPERATOR_DEPLOYMENT
+from utilities.upgrade import SEED_MARKER, SURVIVAL_MARKER, UPGRADE_MARKER, Snapshot
 
 SECTIONS = (
     "standard",
@@ -33,7 +42,22 @@ SECTIONS = (
     "isvc-free",
     "lmeval",
     "tas-payload",
+    "upgrade-seed",
+    "upgrade",
 )
+
+# The section that leaves operands behind for an upgrade to compare against. It names
+# them, so it keeps them whether or not the caller remembered `--keep-resources`.
+SEED_SECTION = "upgrade-seed"
+
+# The section that compares the cluster against what the seed run left behind.
+UPGRADE_SECTION = "upgrade"
+
+# The operator Deployment each image setting describes, for reading a recorded upgrade back.
+OPERATOR_IMAGE_FIELDS = {
+    WORKLOAD_OPERATOR_DEPLOYMENT: "workload_img",
+    MODULE_OPERATOR_DEPLOYMENT: "module_img",
+}
 
 
 def section_marker(section: str, settings: Settings) -> str | None:
@@ -41,7 +65,9 @@ def section_marker(section: str, settings: Settings) -> str | None:
     adapters = settings.adapters_marker
     match section:
         case "standard":
-            return f"not {adapters} and not image_pull_grace"
+            # The survival checks need the snapshot a seed run writes; a standard run has
+            # nothing for them to compare, so they are not collected at all.
+            return f"not {adapters} and not image_pull_grace and not {SURVIVAL_MARKER}"
         case "all":
             return None
         case "adapters":
@@ -70,6 +96,14 @@ def section_marker(section: str, settings: Settings) -> str | None:
             return "tas_payload"
         case "lmeval":
             return "lmeval"
+        case "upgrade-seed":
+            # The checks whose operands an upgrade has to keep. They are ordinary checks
+            # too, so they also run in a standard run, under their component's marker.
+            return SEED_MARKER
+        case "upgrade":
+            # The checks about the operator itself, which are worth running before and
+            # after, plus the comparison against what the seed run recorded.
+            return f"{UPGRADE_MARKER} or {SURVIVAL_MARKER}"
     raise HarnessError(f"unknown section {section!r}; choose one of {', '.join(SECTIONS)}")
 
 
@@ -94,6 +128,8 @@ def pytest_arguments(
     section_report = {
         "adapters": settings.adapters_report_file,
         "adapters-atif": settings.adapters_atif_report_file,
+        "upgrade-seed": settings.upgrade_seed_report_file,
+        "upgrade": settings.upgrade_report_file,
     }
     target = Path(report or (section_report.get(section) if not tokens else None) or settings.report_file)
 
@@ -143,6 +179,24 @@ def settings_for_run(settings: Settings) -> Settings:
     return settings
 
 
+def settings_for_upgrade(settings: Settings) -> Settings:
+    """The images the upgrade deployed, so the comparison does not depend on the environment.
+
+    `k8s-tests upgrade` records the images it applied beside the before-state. A later
+    `--section upgrade` - after a rebuild, or on a host whose TAG has moved on - would
+    otherwise compare the cluster against images this run never built.
+    """
+    state = Snapshot.load(settings.upgrade_snapshot_path)
+    if state is None:
+        return settings
+    updates = {field: target for name, field in OPERATOR_IMAGE_FIELDS.items() if (target := state.target(name))}
+    if not updates:
+        return settings
+    recorded = ", ".join(f"{name}={image}" for name, image in updates.items())
+    info(f"comparing against the images the upgrade recorded: {recorded}")
+    return settings.with_updates(**updates)
+
+
 def run_tests(
     settings: Settings,
     *,
@@ -155,13 +209,30 @@ def run_tests(
 ) -> int:
     """Run the selection, leave the resources when asked, and say where the report went."""
     settings = settings_for_run(settings)
+    if section == UPGRADE_SECTION:
+        settings = settings_for_upgrade(settings)
     arguments, target = pytest_arguments(
         settings, section=section, marker=marker, select=select, report=report, chaos=chaos
     )
+    if section == SEED_SECTION and not keep_resources:
+        # The operands this section creates are the whole point of it: a seed run that
+        # deleted them at the end would leave an upgrade with nothing to compare.
+        click.echo("==> keeping the operands this seed run creates: the upgrade checks compare against them")
+        keep_resources = True
     settings.with_updates(keep_resources=keep_resources).export()
     result = run(arguments, check=False)
     click.echo(f"HTML report: {target.resolve()}")
     return result.returncode
 
 
-__all__ = ["SECTIONS", "pytest_arguments", "run_tests", "section_marker", "settings_for_run"]
+__all__ = [
+    "OPERATOR_IMAGE_FIELDS",
+    "SECTIONS",
+    "SEED_SECTION",
+    "UPGRADE_SECTION",
+    "pytest_arguments",
+    "run_tests",
+    "section_marker",
+    "settings_for_run",
+    "settings_for_upgrade",
+]
