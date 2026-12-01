@@ -80,22 +80,22 @@ def container_images(deployment: client.V1Deployment) -> list[str]:
     return [container.image for container in deployment.spec.template.spec.containers]
 
 
-# The probes whose target port the kubelet connects to. An exec probe runs a command
-# and has no port, so it is not listed. The names are the client model's: the Apps API
-# deserializes into `V1Deployment`, whose fields are the snake_case ones, not the API's
-# `livenessProbe` spelling.
-PORT_PROBES = ("liveness_probe", "readiness_probe", "startup_probe")
+# The probes the client model carries, read from the model so a name here cannot be
+# misspelt into a silent skip. An exec probe runs a command and has no port, so it
+# carries no target.
+PORT_PROBES = tuple(name for name, field in client.V1Container.attribute_map.items() if field.endswith("Probe"))
 
 
 def probe_port_targets(container: client.V1Container) -> dict[str, int | str]:
     """Target port of each probe on `container`, keyed by probe name.
 
-    The port is the container port the probe declared: the number, or the name of a
-    port the container is expected to declare.
+    The port is the one the probe declared: the number, or the name of a port the
+    container is expected to declare. A probe the container does not define is set to
+    None by the model and carries no target.
     """
     targets: dict[str, int | str] = {}
     for probe_name in PORT_PROBES:
-        probe = getattr(container, probe_name, None)
+        probe = getattr(container, probe_name)
         if probe is None:
             continue
         handler = probe.http_get or probe.tcp_socket or probe.grpc
@@ -107,10 +107,11 @@ def probe_port_targets(container: client.V1Container) -> dict[str, int | str]:
 def assert_probe_ports_declared(deployment: client.V1Deployment) -> None:
     """Fail unless every probe targets a port its own container declares.
 
-    The API server accepts a probe aimed at a port the container does not declare, so
-    the two are never cross-checked and the mistake only shows up at runtime, as a
-    probe that never succeeds. The container's `ports` are the only targets a probe
-    may name, by number or by port name.
+    Kubernetes does not compare a probe with the container's `ports`: a numeric probe
+    port is dialed as given, and only a port the probe *names* is resolved against the
+    declarations. So the declaration is what makes the probe target reviewable next to
+    the port the container exposes, and the only way a probe may name one. Declared
+    ports are therefore the only targets a probe may use, by number or by port name.
     """
     for container in deployment.spec.template.spec.containers:
         declared_ports = {port.container_port for port in container.ports or []}

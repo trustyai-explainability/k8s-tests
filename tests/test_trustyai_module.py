@@ -93,9 +93,10 @@ def test_trustyai_workload_operator_deployment_available(
 def test_module_operator_probe_ports_are_declared(apps_client: client.AppsV1Api, namespace: str) -> None:
     """The module operator's probes target ports its container declares.
 
-    Without the declaration the probe target is an unchecked assumption: the API server
-    accepts a probe aimed anywhere and the mistake only surfaces at runtime, as a probe
-    that never succeeds. The declaration is released from 3.7 on.
+    Kubernetes does not compare the two - a numeric probe port is dialed as given, and a
+    named one is resolved against the declarations - so the declaration is what makes the
+    target reviewable, and the only way a probe may name a port. Both managers declare
+    theirs from 3.7 on.
     """
     assert_probe_ports_declared(read_deployment(apps_client, name=MODULE_OPERATOR_DEPLOYMENT, namespace=namespace))
 
