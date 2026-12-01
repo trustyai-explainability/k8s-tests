@@ -81,7 +81,9 @@ def container_images(deployment: client.V1Deployment) -> list[str]:
 
 
 # The probes whose target port the kubelet connects to. An exec probe runs a command
-# and has no port, so it is not listed.
+# and has no port, so it is not listed. The names are the client model's: the Apps API
+# deserializes into `V1Deployment`, whose fields are the snake_case ones, not the API's
+# `livenessProbe` spelling.
 PORT_PROBES = ("liveness_probe", "readiness_probe", "startup_probe")
 
 
