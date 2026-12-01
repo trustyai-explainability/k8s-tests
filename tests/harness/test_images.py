@@ -302,20 +302,30 @@ def test_a_template_without_the_key_is_refused(tmp_path):
             pass
 
 
-def test_the_load_path_builds_the_adapter_image_it_was_given(monkeypatch):
-    """`--atif-img X up` is one step: the adapter is built here, not only pushed by images-all."""
+def test_the_load_path_builds_the_adapter_image_it_was_given(tmp_path, monkeypatch):
+    """`--atif-img X up` is one step: the adapter is built here, not only pushed by images-all.
+
+    The image record is named, because the load path deletes it: a unit test that let it
+    default would delete the checkout's own `reports/images.env` out from under the run
+    the developer is in the middle of.
+    """
     built: list[tuple[str, str]] = []
     monkeypatch.setattr(images, "operator_pipeline", lambda settings: builders.ImagePipeline())
     monkeypatch.setattr(builders.ImageBuilder, "build", lambda self: built.append((self.adapter, self.reference)))
-    images.build_load_path_images(Settings(adapters="atif", atif_img="localhost/evalhub/community-atif:dev"))
+    settings = Settings(
+        adapters="atif",
+        atif_img="localhost/evalhub/community-atif:dev",
+        images_env_file=str(tmp_path / "images.env"),
+    )
+    images.build_load_path_images(settings)
     assert built == [("atif", "localhost/evalhub/community-atif:dev")]
 
 
-def test_the_load_path_builds_no_adapter_it_was_not_given(monkeypatch):
+def test_the_load_path_builds_no_adapter_it_was_not_given(tmp_path, monkeypatch):
     built: list[tuple[str, str]] = []
     monkeypatch.setattr(images, "operator_pipeline", lambda settings: builders.ImagePipeline())
     monkeypatch.setattr(builders.ImageBuilder, "build", lambda self: built.append((self.adapter, self.reference)))
-    images.build_load_path_images(Settings(adapters="atif"))
+    images.build_load_path_images(Settings(adapters="atif", images_env_file=str(tmp_path / "images.env")))
     assert built == []
 
 
