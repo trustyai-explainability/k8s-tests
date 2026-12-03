@@ -18,6 +18,7 @@ from utilities.emulator import (
     deploy_emulator,
     emulator_name,
     emulator_port,
+    emulator_service_host,
     model_url,
     read_credential,
     remove_emulator,
@@ -321,8 +322,11 @@ def model_endpoint(request: pytest.FixtureRequest) -> ModelEndpoint:
     credentials = request.getfixturevalue("emulator_credentials")
     state_url = request.getfixturevalue("emulator_url")
     secret_name = MODEL_CREDENTIALS_SECRET if key else EMULATOR_TENANT_SECRET
+    namespace = emulator_namespace_from_env()
+    # Stable Service DNS for general sections. adapters-pyrit overrides to the
+    # emulator Pod IP when Kind/Podman Service paths time out under attack load.
     return ModelEndpoint(
-        url=model_url(emulator_namespace_from_env()),
+        url=model_url(host=emulator_service_host(namespace)),
         name=model_name(),
         auth_secret_name=secret_name,
         credential=credentials,
