@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -106,17 +107,38 @@ def model_url(*, host: str) -> str:
     return f"http://{host}:{emulator_port()}/v1"
 
 
-def emulator_pod_ip(core_client: client.CoreV1Api, namespace: str) -> str:
-    """Pod IP of a Ready emulator Pod that is not terminating."""
-    pods = core_client.list_namespaced_pod(namespace=namespace, label_selector=f"app={emulator_name()}")
-    for pod in pods.items or []:
-        if pod.metadata and pod.metadata.deletion_timestamp is not None:
-            continue
-        phase = (pod.status and pod.status.phase) or ""
-        ip = (pod.status and pod.status.pod_ip) or ""
-        if phase == "Running" and ip:
-            return ip
-    pytest.fail(f"no Running emulator Pod with an IP in {namespace}", pytrace=False)
+def _emulator_pod_ready(pod: client.V1Pod) -> bool:
+    """Whether the Pod is Running, reports Ready, and is not being deleted."""
+    if pod.metadata and pod.metadata.deletion_timestamp is not None:
+        return False
+    phase = (pod.status and pod.status.phase) or ""
+    if phase != "Running":
+        return False
+    conditions = (pod.status and pod.status.conditions) or []
+    return any(condition.type == "Ready" and condition.status == "True" for condition in conditions)
+
+
+def emulator_pod_ip(
+    core_client: client.CoreV1Api,
+    namespace: str,
+    timeout: int = 60,
+    interval: float = 2,
+) -> str:
+    """Pod IP of a Ready emulator Pod that is not terminating.
+
+    Waits when no qualifying Pod is available yet, so a replacement that is
+    Running but not Ready is not selected during a rollout.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        pods = core_client.list_namespaced_pod(namespace=namespace, label_selector=f"app={emulator_name()}")
+        for pod in pods.items or []:
+            ip = (pod.status and pod.status.pod_ip) or ""
+            if ip and _emulator_pod_ready(pod):
+                return ip
+        if time.monotonic() >= deadline:
+            pytest.fail(f"no Ready emulator Pod with an IP in {namespace} within {timeout}s", pytrace=False)
+        time.sleep(interval)
 
 
 def _labels() -> dict[str, str]:

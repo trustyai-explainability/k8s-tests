@@ -823,24 +823,36 @@ The section is opt-in and slow: the adapter image is large, PyRIT may open egres
 on-demand dataset fetch, and a cold Kind run spends minutes. Prefer `garak.encoding`
 over `foundry.red_team_agent` on Kind (the foundry path pulls harmbench from HuggingFace).
 
-`PYRIT_IMG` works the way `MTEB_IMG` does while the operator has no `RELATED_IMAGE_*`
-mapping for pyrit: setting it on `up` / `up-registry` stages a patched module
-`manifests-template`, rewrites `params.env`, and builds from it. The fixture verifies
-the provider runs that image; `PYRIT_ALLOW_PINNED_IMAGE=1` tests the pin on purpose.
-Without a shipped provider ConfigMap (eval-hub catalog + operator sync), the section
-skips instead of waiting out a 120s timeout.
+`PYRIT_IMG` staging is not like `MTEB_IMG` yet: the operator template on main has no
+`evalhub-provider-pyrit-image` in `params.env` (and no provider ConfigMap). Setting
+`--pyrit-img` / `PYRIT_IMG` therefore fails staging with that missing key named — it is
+not a stale-template problem. Until the operator lands that key (and the provider copy
+that references `$(evalhub-provider-pyrit-image)`), omit `--pyrit-img`, let `images-all`
+keep the operator pin for pyrit, and use `PYRIT_ALLOW_PINNED_IMAGE=1` when the section
+should exercise the pin on purpose. Without a shipped provider ConfigMap (eval-hub
+catalog + operator sync), the section skips instead of waiting out a 120s timeout.
+
+Once the operator ships the key, Kind load can use
+`--pyrit-img localhost/evalhub/community-pyrit:dev` (staged into the module template, then
+`kind load`ed). On the registry path, omit `--pyrit-img` or pass the registry-served name
+`images-all` pushes (e.g. `localhost:5005/evalhub/community-pyrit:dev`); a bare
+`localhost/...` name is only for `up`.
 
 The section also sets `EVALHUB_DISABLE_JOB_NETWORK_POLICY=true` on the EvalHub instance
 for this module only (Kind/kindnet blackholes egress under an Ingress-only job
-NetworkPolicy) and submits the model URL as the emulator Pod IP under load.
+NetworkPolicy), restores the previous value when the module ends, and submits the model
+URL as the emulator Pod IP under load.
 
 ```sh
-k8s-tests --adapters pyrit --pyrit-img localhost/evalhub/community-pyrit:dev up
-k8s-tests test --section adapters-pyrit
+# Until the operator ships evalhub-provider-pyrit-image, omit --pyrit-img and test the pin:
+k8s-tests --adapters pyrit up
+PYRIT_ALLOW_PINNED_IMAGE=1 k8s-tests test --section adapters-pyrit
 k8s-tests --adapters pyrit images-all && k8s-tests deploy-registry
-k8s-tests test --section adapters-pyrit
+PYRIT_ALLOW_PINNED_IMAGE=1 k8s-tests test --section adapters-pyrit
 k8s-tests test --adapter-pyrit
 k8s-tests test --select '-m pyrit' --keep-resources
+# After the operator key lands:
+# k8s-tests --adapters pyrit --pyrit-img localhost/evalhub/community-pyrit:dev up
 ```
 
 ## Collection generation authorization

@@ -19,10 +19,10 @@ a default run: `k8s-tests test --section adapters-pyrit` (or `--adapter-pyrit`)
 runs it alone, into its own report.
 
 `PYRIT_IMG` points EvalHub's provider at the image the run built, so the checks
-exercise the checkout rather than the operator's pin. Until the operator maps a
-`RELATED_IMAGE_*` / params.env entry for pyrit, the load path stages the image
-into the module template the same way MTEB does, so `image_pull_policy` can be
-relaxed for a locally loaded tag.
+exercise the checkout rather than the operator's pin. Staging that image into the
+module template needs `evalhub-provider-pyrit-image` in the operator's
+`params.env` (not shipped on main yet); until it lands, omit `--pyrit-img` and
+use `PYRIT_ALLOW_PINNED_IMAGE=1` to test the pin.
 
 A thin emulator may fail PyRIT's objective scorer when the judge expects
 structured JSON; if this section stays red against the default emulator, point
@@ -52,6 +52,7 @@ from utilities.evalhub import (
     patch_instance_spec,
     provider_image,
     providers,
+    read_evalhub,
     submit_job,
     system_provider_shipped,
     wait_for_container_env,
@@ -122,8 +123,12 @@ def _summary_status(job: dict[str, Any]) -> tuple[str, str]:
     return status.get("state", ""), str(message)
 
 
+DISABLE_JOB_NETWORK_POLICY = "EVALHUB_DISABLE_JOB_NETWORK_POLICY"
+
+
 @pytest.fixture(scope="module")
 def pyrit_enabled(
+    request: pytest.FixtureRequest,
     dynamic_client: Any,
     api_client: client.ApiClient,
     core_client: client.CoreV1Api,
@@ -132,7 +137,11 @@ def pyrit_enabled(
     evalhub_instance_namespace: str,
     namespace: str,
 ) -> list[str]:
-    """Disable job NP for this section, add `pyrit`, wait for the rollout."""
+    """Disable job NP for this section, add `pyrit`, wait for the rollout.
+
+    Restores the previous NetworkPolicy env (or removes it) when the module ends,
+    so a later EvalHub section does not inherit the Kind-only disable.
+    """
     if not system_provider_shipped(core_client, namespace, PROVIDER_NAME):
         pytest.skip(
             f"operator namespace {namespace} has no labelled {PROVIDER_NAME} provider ConfigMap; "
@@ -144,19 +153,56 @@ def pyrit_enabled(
     api_version = evalhub_api_version(api_client)
     # Kind/kindnet blackholes job egress under an Ingress-only NetworkPolicy.
     # Scope the disable to this section only — not every evalhub check.
+    current = read_evalhub(dynamic_client, api_version, EVALHUB_NAME, evalhub_instance_namespace)
+    env_now = list((current.get("spec") or {}).get("env") or [])
+    previous = next(
+        (entry.get("value") for entry in env_now if entry.get("name") == DISABLE_JOB_NETWORK_POLICY),
+        None,
+    )
+
+    def restore_job_network_policy() -> None:
+        observed = read_evalhub(dynamic_client, api_version, EVALHUB_NAME, evalhub_instance_namespace)
+        env = [
+            entry
+            for entry in list((observed.get("spec") or {}).get("env") or [])
+            if entry.get("name") != DISABLE_JOB_NETWORK_POLICY
+        ]
+        if previous is not None:
+            env.append({"name": DISABLE_JOB_NETWORK_POLICY, "value": previous})
+        patch_instance_spec(
+            dynamic_client,
+            api_version,
+            EVALHUB_NAME,
+            evalhub_instance_namespace,
+            {"env": env},
+        )
+        wait_for_container_env(
+            apps_client,
+            EVALHUB_NAME,
+            evalhub_instance_namespace,
+            EVALHUB_CONTAINER_NAME,
+            DISABLE_JOB_NETWORK_POLICY,
+            previous or "",
+        )
+
+    # Register before mutation so a failed setup still restores the prior value.
+    request.addfinalizer(restore_job_network_policy)
+
+    env_with_disable = [entry for entry in env_now if entry.get("name") != DISABLE_JOB_NETWORK_POLICY]
+    env_with_disable.append({"name": DISABLE_JOB_NETWORK_POLICY, "value": "true"})
     patch_instance_spec(
         dynamic_client,
         api_version,
         EVALHUB_NAME,
         evalhub_instance_namespace,
-        {"env": [{"name": "EVALHUB_DISABLE_JOB_NETWORK_POLICY", "value": "true"}]},
+        {"env": env_with_disable},
     )
     wait_for_container_env(
         apps_client,
         EVALHUB_NAME,
         evalhub_instance_namespace,
         EVALHUB_CONTAINER_NAME,
-        "EVALHUB_DISABLE_JOB_NETWORK_POLICY",
+        DISABLE_JOB_NETWORK_POLICY,
         "true",
     )
     return enable_providers(

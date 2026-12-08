@@ -74,6 +74,6 @@ def test_builds_lmes_and_selected_adapters_read_the_same_rule():
 
 
 def test_an_empty_adapters_value_means_all_to_every_reader():
-    settings = Settings(adapters="")
+    settings = Settings(adapters="", evalhub_contrib_repo="/nonexistent-eval-hub-contrib")
     assert registry.selected_adapters(settings) == list(registry.CONTRIB_ADAPTERS)
     assert registry.builds_lmes(settings)

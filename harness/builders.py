@@ -393,6 +393,20 @@ def provider_params_key(adapter: str) -> str:
     return PROVIDER_PARAMS_KEYS.get(adapter, f"evalhub-provider-{adapter.replace('_', '-')}-image")
 
 
+def module_template_params_keys(module: Path) -> set[str]:
+    """The params.env keys the module manifests-template already carries."""
+    template = module / "config" / "manifests-template"
+    keys: set[str] = set()
+    for path in (template / "base" / "params.env", *sorted(template.glob("overlays/*/params.env"))):
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            key, separator, _ = line.partition("=")
+            if separator:
+                keys.add(key)
+    return keys
+
+
 def unmapped_adapter_overrides(settings: Settings) -> list[tuple[str, str, str]]:
     """The selected adapters whose image has no RELATED_IMAGE_* variable, with that image.
 
@@ -433,6 +447,17 @@ def _rewrite_params(path: Path, values: dict[str, str]) -> bool:
     return changed
 
 
+def _missing_provider_params_message(module: Path, missing: list[str]) -> str:
+    """Explain a staging failure when the operator template lacks a provider image key."""
+    keys = ", ".join(missing)
+    return (
+        f"module template under {module / 'config' / 'manifests-template'} has no {keys}; "
+        "the operator checkout does not ship that provider key yet, so the image cannot be staged. "
+        "Land the key in params.env (and the provider ConfigMap that references it) first, "
+        "or omit the corresponding --*-img / *_IMG until it does"
+    )
+
+
 def _relax_pull_policy(path: Path) -> bool:
     """Let a provider use the image the node already holds.
 
@@ -464,6 +489,10 @@ def staged_module_context(settings: Settings, module: Path, overrides: list[tupl
         yield module
         return
     values = {key: image for key, _, image in overrides}
+    available = module_template_params_keys(module)
+    missing = [key for key in values if key not in available]
+    if missing:
+        raise HarnessError(_missing_provider_params_message(module, missing))
     with tempfile.TemporaryDirectory(prefix="trustyai-module-") as staging:
         staged = Path(staging) / MODULE_DIR
         shutil.copytree(module, staged)
@@ -474,10 +503,7 @@ def staged_module_context(settings: Settings, module: Path, overrides: list[tupl
             if _rewrite_params(path, values)
         ]
         if not touched:
-            raise HarnessError(
-                f"no params.env under {template} carries {', '.join(values)}; "
-                "the module template changed shape, so the provider image cannot be staged"
-            )
+            raise HarnessError(_missing_provider_params_message(module, list(values)))
         for _, adapter, image in overrides:
             # A reference the local registry serves is pulled as before; one that exists
             # only in the engine's store has to be found on the node.
@@ -520,6 +546,7 @@ __all__ = [
     "OperatorImage",
     "PROVIDER_PARAMS_KEYS",
     "WorkloadOperatorImage",
+    "module_template_params_keys",
     "provider_params_key",
     "require_checkout",
     "staged_module_context",
