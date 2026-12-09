@@ -72,6 +72,7 @@ def test_the_record_lists_what_was_pushed(tmp_path):
             "LIGHTEVAL_IMG": "localhost:5005/evalhub/community-lighteval:dev",
             "LMES_IMG": "localhost:5005/evalhub/community-lmes:dev",
             "MTEB_IMG": "localhost:5005/evalhub/community-mteb:dev",
+            "PYRIT_IMG": "localhost:5005/evalhub/community-pyrit:dev",
         },
     )
     written = path.read_text().splitlines()
@@ -83,6 +84,7 @@ def test_the_record_lists_what_was_pushed(tmp_path):
         "LMES_IMG=localhost:5005/evalhub/community-lmes:dev",
         "LIGHTEVAL_IMG=localhost:5005/evalhub/community-lighteval:dev",
         "MTEB_IMG=localhost:5005/evalhub/community-mteb:dev",
+        "PYRIT_IMG=localhost:5005/evalhub/community-pyrit:dev",
     ]
 
 
@@ -246,6 +248,54 @@ def test_an_adapter_without_a_related_image_is_staged():
     ]
 
 
+def test_pyrit_without_a_related_image_is_staged():
+    """PyRIT has no RELATED_IMAGE_* row yet, so --pyrit-img must stage the module template."""
+    settings = Settings(pyrit_img="localhost/evalhub/community-pyrit:dev", adapters="pyrit")
+    assert builders.unmapped_adapter_overrides(settings) == [
+        ("evalhub-provider-pyrit-image", "pyrit", "localhost/evalhub/community-pyrit:dev")
+    ]
+
+
+def test_images_all_fills_empty_adapter_refs_before_the_module_build():
+    """Registry refs are staged into the module even when --pyrit-img was not named."""
+    settings = Settings(adapters="pyrit", registry_port="5005", tag="dev")
+    filled = images.settings_with_adapter_registry_refs(settings)
+    assert filled.pyrit_img == "localhost:5005/evalhub/community-pyrit:dev"
+    assert builders.unmapped_adapter_overrides(filled) == [
+        ("evalhub-provider-pyrit-image", "pyrit", "localhost:5005/evalhub/community-pyrit:dev")
+    ]
+    # An explicit flag still wins over the registry fill.
+    named = Settings(
+        adapters="pyrit",
+        registry_port="5005",
+        tag="dev",
+        pyrit_img="localhost/evalhub/community-pyrit:dev",
+    )
+    assert images.settings_with_adapter_registry_refs(named).pyrit_img == named.pyrit_img
+
+
+def test_images_all_skips_registry_fill_when_the_template_lacks_the_key(capsys):
+    """ADAPTERS=all must not auto-fill pyrit when the operator template has no key yet."""
+    settings = Settings(adapters="pyrit", registry_port="5005", tag="dev")
+    filled = images.settings_with_adapter_registry_refs(settings, template_keys=set())
+    assert filled.pyrit_img == ""
+    assert "skipping registry fill for pyrit" in capsys.readouterr().err
+
+
+def test_registry_pipeline_stages_pyrit_into_the_module_builder(monkeypatch):
+    """ModuleOperatorImage must see the registry PyRIT ref before adapters are built."""
+    monkeypatch.setattr(images, "deploys_module_operator", lambda settings: True)
+    settings = Settings(
+        adapters="pyrit",
+        registry_port="5005",
+        tag="dev",
+        evalhub_contrib_repo="/nonexistent",  # selection does not need the checkout here
+    )
+    pipeline = images.registry_pipeline(settings)
+    module = next(builder for builder in pipeline if isinstance(builder, builders.ModuleOperatorImage))
+    assert module.settings.pyrit_img == "localhost:5005/evalhub/community-pyrit:dev"
+
+
 def test_an_adapter_with_a_related_image_is_left_alone():
     """lighteval reaches the workload operator through RELATED_IMAGE_ODH_EVAL_HUB_LIGHTEVAL_IMAGE."""
     settings = Settings(lighteval_img="quay.io/evalhub/community-lighteval:dev", adapters="lighteval")
@@ -290,14 +340,33 @@ def test_a_pushed_image_keeps_its_pull_policy(tmp_path):
 
 
 def test_a_template_without_the_key_is_refused(tmp_path):
-    """A template that no longer carries the key is a shape change, not a silent no-op."""
+    """A missing provider key is named as absent from the operator, not a stale template."""
     module = tmp_path / "trustyai-operator-module"
     params = module / "config" / "manifests-template" / "base" / "params.env"
     params.parent.mkdir(parents=True)
     params.write_text("trustyaiServiceImage=quay.io/trustyai/trustyai-service:latest\n")
     (module / "Dockerfile").write_text("FROM scratch\n")
     settings = Settings(atif_img="localhost/evalhub/community-atif:dev", adapters="atif")
-    with pytest.raises(HarnessError, match="carries evalhub-provider-atif-image"):
+    with pytest.raises(HarnessError, match="does not ship that provider key yet"):
+        with builders.staged_module_context(settings, module, builders.unmapped_adapter_overrides(settings)):
+            pass
+
+
+def test_pyrit_img_names_the_missing_operator_key(tmp_path):
+    """`--pyrit-img` against operator main fails with the real cause, not 'changed shape'."""
+    module = tmp_path / "trustyai-operator-module"
+    params = module / "config" / "manifests-template" / "base" / "params.env"
+    params.parent.mkdir(parents=True)
+    params.write_text(
+        "evalhub-provider-atif-image=quay.io/evalhub/community-atif:v1\n"
+        "evalhub-provider-mteb-image=quay.io/evalhub/community-mteb:v1\n"
+    )
+    (module / "Dockerfile").write_text("FROM scratch\n")
+    settings = Settings(pyrit_img="localhost/evalhub/community-pyrit:dev", adapters="pyrit")
+    with pytest.raises(HarnessError, match="evalhub-provider-pyrit-image"):
+        with builders.staged_module_context(settings, module, builders.unmapped_adapter_overrides(settings)):
+            pass
+    with pytest.raises(HarnessError, match="does not ship that provider key yet"):
         with builders.staged_module_context(settings, module, builders.unmapped_adapter_overrides(settings)):
             pass
 

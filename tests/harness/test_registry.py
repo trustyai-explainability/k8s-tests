@@ -62,9 +62,23 @@ def test_adapter_images_and_contexts(adapter, image, context):
 
 
 def test_all_selects_every_adapter_and_the_lmes_image():
-    settings = Settings(adapters="all")
+    # Point at a missing checkout so the catalog is not filtered by disk contents.
+    settings = Settings(adapters="all", evalhub_contrib_repo="/nonexistent-eval-hub-contrib")
     assert registry.selected_adapters(settings) == list(registry.CONTRIB_ADAPTERS)
     assert registry.builds_lmes(settings)
+
+
+def test_all_skips_adapters_missing_from_the_checkout(tmp_path, capsys):
+    """A default build must not require pyrit (or any adapter) the checkout lacks."""
+    (tmp_path / "adapters" / "ragas").mkdir(parents=True)
+    (tmp_path / "adapters" / "ragas" / "Containerfile").write_text("FROM scratch\n")
+    (tmp_path / "adapters" / "inspect").mkdir(parents=True)
+    (tmp_path / "adapters" / "inspect" / "Containerfile").write_text("FROM scratch\n")
+    settings = Settings(adapters="all", evalhub_contrib_repo=str(tmp_path))
+    assert registry.selected_adapters(settings) == ["inspect", "ragas"]
+    err = capsys.readouterr().err
+    assert "skips adapters missing" in err
+    assert "pyrit" in err
 
 
 def test_a_named_adapter_builds_only_that_one():

@@ -42,6 +42,7 @@ CONTRIB_ADAPTERS = (
     "mteb",
     "nemo-guardrails",
     "promptfoo",
+    "pyrit",
     "ragas",
     "ruler",
     "swebench",
@@ -76,6 +77,19 @@ def adapter_context(adapter: str) -> str:
     return ADAPTER_CONTEXTS.get(adapter, f"adapters/{adapter}")
 
 
+def contrib_repo_root(settings: Settings) -> Path | None:
+    """The eval-hub-contrib checkout when it exists on disk, else None."""
+    if not settings.evalhub_contrib_repo:
+        return None
+    root = Path(settings.evalhub_contrib_repo).expanduser()
+    return root if root.is_dir() else None
+
+
+def adapter_in_checkout(root: Path, adapter: str) -> bool:
+    """Whether the checkout has a Containerfile for this adapter."""
+    return (root / adapter_context(adapter) / "Containerfile").is_file()
+
+
 def requested_adapters(settings: Settings) -> list[str]:
     """The tokens ADAPTERS names, the one place that reads them and enforces the rules between them.
 
@@ -90,7 +104,13 @@ def requested_adapters(settings: Settings) -> list[str]:
 
 
 def selected_adapters(settings: Settings) -> list[str]:
-    """The adapters ADAPTERS asks for, checked against the ones that exist."""
+    """The adapters ADAPTERS asks for, checked against the ones that exist.
+
+    `all` expands only to adapters the eval-hub-contrib checkout actually has, so
+    a default build does not fail on a checkout that predates an entry such as
+    pyrit. When no checkout is present yet, the full catalog is returned and the
+    build fails later with the usual missing-Containerfile error.
+    """
     wanted = requested_adapters(settings)
     if wanted == ["none"]:
         return []
@@ -100,7 +120,19 @@ def selected_adapters(settings: Settings) -> list[str]:
                 f"unknown ADAPTERS entry {item!r}; use all, lmes, or one of: {', '.join(CONTRIB_ADAPTERS)}"
             )
     if "all" in wanted:
-        return list(CONTRIB_ADAPTERS)
+        root = contrib_repo_root(settings)
+        if root is None:
+            return list(CONTRIB_ADAPTERS)
+        present = [adapter for adapter in CONTRIB_ADAPTERS if adapter_in_checkout(root, adapter)]
+        missing = [adapter for adapter in CONTRIB_ADAPTERS if adapter not in present]
+        if missing:
+            warn(f"ADAPTERS=all skips adapters missing from {root}: {', '.join(missing)}")
+        if not present:
+            raise HarnessError(
+                f"ADAPTERS=all found no adapter Containerfiles under {root}; "
+                "set EVALHUB_CONTRIB_REPO to a checkout that has adapters/"
+            )
+        return present
     return [adapter for adapter in CONTRIB_ADAPTERS if adapter in wanted]
 
 
@@ -295,9 +327,11 @@ __all__ = [
     "REGISTRY_IMAGE",
     "adapter_context",
     "adapter_image_name",
+    "adapter_in_checkout",
     "attach",
     "builds_lmes",
     "configure_nodes",
+    "contrib_repo_root",
     "create",
     "ensure",
     "ensure_node_config",

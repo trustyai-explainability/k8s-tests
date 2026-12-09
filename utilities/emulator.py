@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -86,13 +87,58 @@ def wrapper_config_map_name() -> str:
     return f"{emulator_name()}-auth-script"
 
 
-def model_url(namespace: str) -> str:
+def emulator_service_host(namespace: str) -> str:
+    """In-cluster DNS name of the emulator Service."""
+    return f"{emulator_name()}.{namespace}.svc.cluster.local"
+
+
+def model_url(*, host: str) -> str:
     """The model endpoint an EvalHub job submits.
 
-    MODEL_URL, when set, is a real endpoint the fixtures do not deploy; the
-    emulator's in-cluster URL is the default.
+    MODEL_URL, when set, is a real endpoint the fixtures do not deploy.
+    Otherwise `host` is required: pass the emulator Service DNS name for a
+    stable address, or a Pod IP when Kind/Podman Service/ClusterIP paths time
+    out under load (as the adapters-pyrit section does).
     """
-    return external_model_url() or f"http://{emulator_name()}.{namespace}.svc.cluster.local:{emulator_port()}/v1"
+    if external := external_model_url():
+        return external
+    if not host.strip():
+        pytest.fail("model_url requires a non-empty host when MODEL_URL is unset", pytrace=False)
+    return f"http://{host}:{emulator_port()}/v1"
+
+
+def _emulator_pod_ready(pod: client.V1Pod) -> bool:
+    """Whether the Pod is Running, reports Ready, and is not being deleted."""
+    if pod.metadata and pod.metadata.deletion_timestamp is not None:
+        return False
+    phase = (pod.status and pod.status.phase) or ""
+    if phase != "Running":
+        return False
+    conditions = (pod.status and pod.status.conditions) or []
+    return any(condition.type == "Ready" and condition.status == "True" for condition in conditions)
+
+
+def emulator_pod_ip(
+    core_client: client.CoreV1Api,
+    namespace: str,
+    timeout: int = 60,
+    interval: float = 2,
+) -> str:
+    """Pod IP of a Ready emulator Pod that is not terminating.
+
+    Waits when no qualifying Pod is available yet, so a replacement that is
+    Running but not Ready is not selected during a rollout.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        pods = core_client.list_namespaced_pod(namespace=namespace, label_selector=f"app={emulator_name()}")
+        for pod in pods.items or []:
+            ip = (pod.status and pod.status.pod_ip) or ""
+            if ip and _emulator_pod_ready(pod):
+                return ip
+        if time.monotonic() >= deadline:
+            pytest.fail(f"no Ready emulator Pod with an IP in {namespace} within {timeout}s", pytrace=False)
+        time.sleep(interval)
 
 
 def _labels() -> dict[str, str]:
