@@ -53,7 +53,12 @@ def job_payload(model: ModelEndpoint, credentials_secret: str | None) -> dict[st
             {
                 "id": BENCHMARK_ID,
                 "provider_id": PROVIDER_ID,
-                "parameters": {"num_examples": NUM_EXAMPLES},
+                # arc_easy is scored by loglikelihood, and the lm-eval adapter
+                # refuses a loglikelihood job without a tokenizer rather than
+                # guessing one (the old LMEvalJob image silently defaulted the
+                # tokenizer to the model name). Name the model's own id, the same
+                # fix the lmeval section applies; the adapter loads it from the Hub.
+                "parameters": {"num_examples": NUM_EXAMPLES, "tokenizer": model.name},
             }
         ],
     }
